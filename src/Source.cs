@@ -1,0 +1,128 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace UpkBridge;
+
+/// <summary>Works on UnrealScript text: makes compile stubs, and reads declarations so two versions can be compared.</summary>
+static class Source
+{
+    static readonly Regex Callable = new(@"^\s*(?!//)[^=;{}]*?\b(function|event|delegate|(?:pre|post)?operator(?:\(\d+\))?)\s+(?<rest>[^(]*?)\(", RegexOptions.Compiled);
+    static readonly Regex StateLine = new(@"^(?:auto\s+|simulated\s+)*state\s*(\(\))?\s*\w+", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Keeps what the compiler needs (class line, constants, enums, structs, variables, signatures, states) and drops
+    /// function bodies, state code, replication and default values.
+    /// </summary>
+    public static string Stub(string text)
+    {
+        string[] lines = text.Replace("\r\n", "\n").Split('\n');
+        var o = new StringBuilder();
+        bool inState = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i], trimmed = line.Trim();
+            string indent = line[..(line.Length - line.TrimStart().Length)];
+            bool block = i + 1 < lines.Length && lines[i + 1].TrimEnd() == indent + "{";
+            if (trimmed.StartsWith("//")) continue;
+            if (trimmed is "defaultproperties" or "replication" or "structdefaultproperties" or "structcpptext" or "cpptext" && block)
+            {
+                i = End(i + 1, indent);
+                continue;
+            }
+            if (Callable.Match(line) is { Success: true } m)
+            {
+                if (!block) { o.Append(line).Append('\n'); continue; }
+                bool returns = m.Groups["rest"].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length > 1;
+                o.Append(line).Append('\n').Append(indent).Append("{\n");
+                if (returns) o.Append(indent).Append("\treturn ReturnValue;\n");
+                o.Append(indent).Append("}\n");
+                i = End(i + 1, indent);
+                continue;
+            }
+            if (!inState && indent == "" && StateLine.IsMatch(line) && block)
+            {
+                o.Append(line).Append("\n{\n");
+                inState = true;
+                i++;
+                continue;
+            }
+            if (inState && line.TrimEnd() is "}" or "};") { inState = false; o.Append("}\n"); continue; }
+            if (inState && !trimmed.StartsWith("ignores ")) continue;       // labels and state code
+            if (trimmed == "" && (o.Length == 0 || o[^1] == '\n' && o.Length > 1 && o[^2] == '\n')) continue;
+            o.Append(line).Append('\n');
+        }
+        return o.ToString().TrimEnd() + "\n";
+
+        int End(int open, string indent)
+        {
+            for (int j = open + 1; j < lines.Length; j++)
+                if (lines[j].StartsWith(indent + "}")) return j;
+            return lines.Length;
+        }
+    }
+
+    public record Declarations(Dictionary<string, string[]> Enums, Dictionary<string, string> Constants, Dictionary<string, string> Functions);
+
+    public static Declarations Read(string text)
+    {
+        var I = StringComparer.OrdinalIgnoreCase;
+        var d = new Declarations(new(I), new(I), new(I));
+        text = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", "");
+        foreach (Match m in Regex.Matches(text, @"\benum\s+(\w+)\s*(?:<[^>]*>)?\s*\{([^}]*)\}", RegexOptions.IgnoreCase))
+            d.Enums[m.Groups[1].Value] = Regex.Replace(m.Groups[2].Value, "<[^>]*>", "").Split(',')
+                .Select(v => v.Trim()).Where(v => v != "").ToArray();
+        foreach (Match m in Regex.Matches(text, @"^\s*const\s+(\w+)\s*=\s*([^;]+);", RegexOptions.IgnoreCase | RegexOptions.Multiline))
+            d.Constants[m.Groups[1].Value] = Regex.Replace(m.Groups[2].Value, @"\s", "").Trim('"');
+        text = WithoutStates(text);
+        foreach (Match m in Regex.Matches(text, @"\b(?:function|event|delegate)\s+(?:(?<type>[\w.]+(?:\s*<[^()]*?>)?)\s+)?(?<name>\w+)\s*\(", RegexOptions.IgnoreCase))
+        {
+            int open = m.Index + m.Length, depth = 1, end = open;
+            for (; end < text.Length && depth > 0; end++) depth += text[end] == '(' ? 1 : text[end] == ')' ? -1 : 0;
+            d.Functions.TryAdd(m.Groups["name"].Value,
+                $"{Squash(m.Groups["type"].Value)}({string.Join(",", Parameters(text[open..(end - 1)]))})");
+        }
+        return d;
+    }
+
+    static string WithoutStates(string text)
+    {
+        while (Regex.Match(text, @"^[ \t]*(?:auto\s+|simulated\s+)*state\s*(?:\(\))?\s*\w+[^;{]*\{", RegexOptions.Multiline | RegexOptions.IgnoreCase) is { Success: true } m)
+        {
+            int depth = 1, end = m.Index + m.Length;
+            for (; end < text.Length && depth > 0; end++) depth += text[end] == '{' ? 1 : text[end] == '}' ? -1 : 0;
+            text = text.Remove(m.Index, end - m.Index);
+        }
+        return text;
+    }
+
+    /// <summary>Type, "out" and "optional" of each parameter: what a caller's compiled code depends on.</summary>
+    static IEnumerable<string> Parameters(string list)
+    {
+        int depth = 0, start = 0;
+        for (int i = 0; i <= list.Length; i++)
+        {
+            char c = i < list.Length ? list[i] : ',';
+            depth += c is '(' or '<' ? 1 : c is ')' or '>' ? -1 : 0;
+            if (c != ',' || (depth > 0 && i < list.Length)) continue;
+            string p = Regex.Replace(list[start..i].Split('=')[0], @"\s*([<>])\s*", "$1").Replace(">", "> ").Trim();
+            start = i + 1;
+            if (p == "") continue;
+            string[] w = p.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            string[] skip = ["optional", "out", "coerce", "const", "skip", "init", "export", "editinline", "noinit", "native", "component"];
+            string type = Squash(string.Join(" ", w[..^1].Where(x => !skip.Contains(x.ToLowerInvariant()))));
+            yield return (w.Contains("optional", StringComparer.OrdinalIgnoreCase) ? "optional " : "")
+                + (w.Contains("out", StringComparer.OrdinalIgnoreCase) ? "out " : "") + type;
+        }
+    }
+
+    static string Squash(string type)
+    {
+        type = Regex.Replace(Regex.Replace(type, @"\s", ""), @"\b\w+\.", "").ToLowerInvariant();
+        return type.StartsWith("class<") && type == "class<object>" ? "class" : type;
+    }
+
+    /// <summary>Lines reduced to code only, so spacing, comments and brace style don't hide a copy.</summary>
+    public static List<string> CodeLines(string text) => text.Split('\n')
+        .Select(l => Regex.Replace(Regex.Replace(l, "//.*", ""), @"\s", "").ToLowerInvariant())
+        .Where(l => l.Length >= 8).ToList();
+}

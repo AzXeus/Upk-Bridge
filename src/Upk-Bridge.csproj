@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <AssemblyName>upk-bridge</AssemblyName>
+    <RootNamespace>UpkBridge</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- UE Explorer's library, by Eliot van Uytfanghe (MIT): https://github.com/EliotVU/Unreal-Library -->
+    <PackageReference Include="Eliot.UELib" Version="1.13.7" />
+  </ItemGroup>
+</Project>

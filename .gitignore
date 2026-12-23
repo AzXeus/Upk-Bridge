@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+
+# Game packages and anything extracted from them never belong in git (see README, "Keeping game code out of git").
+*.upk
+*.u
+*.uc
+*.uncompressed_size
+*.tfc
+*.ntl
+Extracts/
+Upk-Bridge-Extracts/
