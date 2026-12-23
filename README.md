@@ -69,7 +69,8 @@ unmodified, by hash.
 | `read XComStrategyGame XGFacility_Labs.IsResearched` | Decompile one class or member (`--stub` for its declaration) |
 | `extract XComGame XComStrategyGame Core Engine GameFramework GFxUI --set Vanilla-EW` | The whole codebase, a few seconds |
 | `extract ... --stubs --set Vanilla-EW` | Declarations only: no function bodies, state code or default values |
-| `compare <UDK>/Development/Src XComGame XComStrategyGame` | Check stubs you compile against: enum numbers, constants, signatures |
+| `compare <UDK>/Development/Src XComGame XComStrategyGame` | Check stubs you compile against: parent classes, enum numbers, constants, variable types, structs, signatures |
+| `imports <mod.u> XComGame XComStrategyGame Engine Core [<other mods>.u] [--calls]` | Check a compiled mod: is everything it links to in the game, in that class? A stub that has a member in the wrong class compiles and fails here. `--calls` also looks for called function names that exist nowhere |
 | `guard install <repo>` | Protect a repository |
 | `guard tracked <repo>` | Look through what a repository already has (`history` for every old version, `--public` to judge a private one by the public rule) |
 

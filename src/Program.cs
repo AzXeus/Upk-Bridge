@@ -9,7 +9,8 @@ const string Usage = """
       list <package> [--type Function] [--match <regex>]
       read <package> <Class[.Member]> [--stub]
       extract <package> ... [--stubs] [--set <name>]    write to the extract folder (outside git)
-      compare <stub folder> <package> ...    enums, constants and signatures against the game
+      compare <stub folder> <package> ...    parent classes, enums, constants, variables, structs and signatures against the game
+      imports <mod.u> <package> ... [--calls]  whether what a compiled mod links to (and calls) is in the game
       guard tracked|staged|unpushed|history [<repo>] [--public]
                                              look for game code; it is blocked unless the repository is private
                                              (--public: judge by the public rule anyway, before opening one up)
@@ -62,6 +63,11 @@ try
             output.WriteLine(Commands.Extract([.. rest], stubs, set));
             return 0;
         case "compare": Need(1, "a package"); output.WriteLine(Commands.Compare(rest[0], [.. rest.Skip(1)])); return 0;
+        case "imports":
+            bool calls = Flag("--calls");
+            Need(1, "a game package");
+            output.WriteLine(Commands.Imports(rest[0], [.. rest.Skip(1)], calls));
+            return 0;
         case "guard":
             bool asPublic = Flag("--public");
             if (Need(0, "a scan") == "push")      // from the pre-push hook: remote name, address, and refs on standard input

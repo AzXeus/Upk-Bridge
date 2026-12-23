@@ -62,19 +62,21 @@ static class Source
         }
     }
 
-    public record Declarations(Dictionary<string, string[]> Enums, Dictionary<string, string> Constants, Dictionary<string, string> Functions);
+    public record Declarations(Dictionary<string, string[]> Enums, Dictionary<string, string> Constants, Dictionary<string, string> Functions,
+        Dictionary<string, string> Variables, Dictionary<string, Dictionary<string, string>> Structs);
 
     public static Declarations Read(string text)
     {
         var I = StringComparer.OrdinalIgnoreCase;
-        var d = new Declarations(new(I), new(I), new(I));
+        var d = new Declarations(new(I), new(I), new(I), new(I), new(I));
         text = Regex.Replace(Regex.Replace(text, @"/\*.*?\*/", " ", RegexOptions.Singleline), @"//[^\n]*", "");
         foreach (Match m in Regex.Matches(text, @"\benum\s+(\w+)\s*(?:<[^>]*>)?\s*\{([^}]*)\}", RegexOptions.IgnoreCase))
             d.Enums[m.Groups[1].Value] = Regex.Replace(m.Groups[2].Value, "<[^>]*>", "").Split(',')
                 .Select(v => v.Trim()).Where(v => v != "").ToArray();
         foreach (Match m in Regex.Matches(text, @"^\s*const\s+(\w+)\s*=\s*([^;]+);", RegexOptions.IgnoreCase | RegexOptions.Multiline))
             d.Constants[m.Groups[1].Value] = Regex.Replace(m.Groups[2].Value, @"\s", "").Trim('"');
-        text = WithoutStates(text);
+        text = ReadStructs(WithoutStates(text), d);
+        ReadVariables(text, d.Variables);
         foreach (Match m in Regex.Matches(text, @"\b(?:function|event|delegate)\s+(?:(?<type>[\w.]+(?:\s*<[^()]*?>)?)\s+)?(?<name>\w+)\s*\(", RegexOptions.IgnoreCase))
         {
             int open = m.Index + m.Length, depth = 1, end = open;
@@ -83,6 +85,55 @@ static class Source
                 $"{Squash(m.Groups["type"].Value)}({string.Join(",", Parameters(text[open..(end - 1)]))})");
         }
         return d;
+    }
+
+    /// <summary>Takes the structs out of the text, so what is left holds only the class's own variables.</summary>
+    static string ReadStructs(string text, Declarations d)
+    {
+        while (Regex.Match(text, @"^[ \t]*struct\s+(?:\w+\s+)*?(?<name>\w+)(?:\s+extends\s+[\w.]+)?\s*\{", RegexOptions.Multiline | RegexOptions.IgnoreCase) is { Success: true } m)
+        {
+            int depth = 1, end = m.Index + m.Length;
+            for (; end < text.Length && depth > 0; end++) depth += text[end] == '{' ? 1 : text[end] == '}' ? -1 : 0;
+            var members = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            ReadVariables(text[(m.Index + m.Length)..end], members);
+            d.Structs.TryAdd(m.Groups["name"].Value, members);
+            text = text.Remove(m.Index, end - m.Index);
+        }
+        return text;
+    }
+
+    static void ReadVariables(string text, Dictionary<string, string> into)
+    {
+        string[] skip = ["public", "private", "protected", "privatewrite", "protectedwrite", "config", "globalconfig", "localized", "const", "transient",
+            "native", "export", "editinline", "editinlineuse", "editconst", "noimport", "noclear", "noexport", "duplicatetransient", "nontransactional",
+            "repnotify", "input", "init", "component", "interp", "databinding", "editoronly", "notforconsole", "editfixedsize", "editinlinenotify", "crosslevelpassive",
+            "crosslevelactive", "serializetext", "archetype", "deprecated", "repretry", "allowabstract", "edithide", "edittextbox", "instanced"];
+        foreach (Match m in Regex.Matches(text, @"^[ \t]*var\s*(?:\([^)]*\))?\s*(?<rest>[^;{]+);", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        {
+            string rest = Regex.Replace(Regex.Replace(m.Groups["rest"].Value, @"\s*([<>])\s*", "$1"), @"\s*(\[[^\]]*\])", "$1");
+            int split = TypeEnd(rest = SkipWords(rest));
+            string type = Squash(Regex.Replace(rest[..split], @"<(?:config|globalconfig|init|export|editinline)\s+", "<", RegexOptions.IgnoreCase));
+            foreach (string name in rest[split..].Split(','))
+                if (Regex.Match(name.Trim(), @"^(\w+)(\[(\w+)\])?$") is { Success: true } n)
+                    into.TryAdd(n.Groups[1].Value, type + (n.Groups[2].Success ? $"[{n.Groups[3].Value}]" : ""));
+        }
+
+        string SkipWords(string t)
+        {
+            while (Regex.Match(t, @"^(\w+)(?:\{[^}]*\})?\s+") is { Success: true } w && skip.Contains(w.Groups[1].Value.ToLowerInvariant())) t = t[w.Length..];
+            return t;
+        }
+
+        static int TypeEnd(string t)
+        {
+            int depth = 0, i = 0;
+            for (; i < t.Length; i++)
+            {
+                depth += t[i] == '<' ? 1 : t[i] == '>' ? -1 : 0;
+                if (depth == 0 && (t[i] == '>' || char.IsWhiteSpace(t[i]))) return t[i] == '>' ? i + 1 : i;
+            }
+            return i;
+        }
     }
 
     static string WithoutStates(string text)

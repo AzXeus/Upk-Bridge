@@ -19,8 +19,10 @@ static class Mcp
             Schema("package", "path", "stub?:boolean"), a => Commands.Read(Text(a, "package")!, Text(a, "path")!, a["stub"]?.GetValue<bool>() ?? false)),
         new("extract", "Write every class of some packages (names separated by spaces) to the extract folder outside git, as full source or as compile stubs.",
             Schema("packages", "stubs?:boolean", "set?"), a => Commands.Extract(Words(a), a["stubs"]?.GetValue<bool>() ?? false, Text(a, "set") ?? "Default")),
-        new("compare_stubs", "Compare a folder of UnrealScript stubs with the game's enums, constants and function signatures.",
+        new("compare_stubs", "Compare a folder of UnrealScript stubs with the game's parent classes, enums, constants, variable types, structs and function signatures.",
             Schema("folder", "packages"), a => Commands.Compare(Text(a, "folder")!, Words(a))),
+        new("check_imports", "Check that everything a compiled mod (.u) links to and calls exists in the named game packages and mods.",
+            Schema("mod", "packages"), a => Commands.Imports(Text(a, "mod")!, Words(a), true)),
         new("guard_scan", "Check a git repository for game code and game packages. Private repositories get a report; in others it counts as blocked. mode: tracked (default), staged, unpushed or history. as_public: judge a private repository by the public rule, for example before opening it up.",
             Schema("repository", "mode?", "as_public?:boolean"), a => Commands.GuardScan(Text(a, "repository")!, Text(a, "mode") ?? "tracked", a["as_public"]?.GetValue<bool>() ?? false).Text),
     ];

@@ -32,6 +32,10 @@ static class SelfTest
             var d = Source.Read(sample);
             Check("reads enums, constants and signatures", d.Enums["EKind"].SequenceEqual(["eKind_One", "eKind_Two"]) && d.Constants["LIMIT"] == "4" && d.Functions["Twice"] == "int(int)");
 
+            var vars = Source.Read("class V extends Actor;\nstruct native TPart\n{\n\tvar int A, B[4];\n\tvar array< class<Actor> > C;\n};\nvar(Look) private const Engine.Texture2D Pic;\nvar config array<config TPart> Parts;\nfunction F(){}\n");
+            Check("reads variables and structs", vars.Variables["Pic"] == "texture2d" && vars.Variables["Parts"] == "array<tpart>" && !vars.Variables.ContainsKey("A")
+                && vars.Structs["TPart"]["A"] == "int" && vars.Structs["TPart"]["B"] == "int[4]" && vars.Structs["TPart"]["C"] == "array<class<actor>>");
+
             string repo = Path.Combine(temp, "repo"), outside = Path.Combine(temp, "outside");
             Directory.CreateDirectory(repo);
             Guard.Git(repo, "init", "-q");

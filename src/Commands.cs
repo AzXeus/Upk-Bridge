@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using UELib;
 using UELib.Core;
 
 namespace UpkBridge;
@@ -96,7 +97,11 @@ static class Commands
                 string cls = Path.GetFileNameWithoutExtension(file);
                 if (!classes.TryGetValue(cls, out var c)) { o.AppendLine($"CLASS    {p.Name}.{cls}: not in the game package"); continue; }
                 var game = Source.Read(Packages.Decompile(p, c));
-                var mine = Source.Read(File.ReadAllText(file));
+                string text = File.ReadAllText(file);
+                var mine = Source.Read(text);
+                if (Regex.Match(text, @"^\s*class\s+\w+\s+extends\s+(?:\w+\.)?(\w+)", RegexOptions.Multiline | RegexOptions.IgnoreCase) is { Success: true } parent && c.Super != null)
+                    if (parent.Groups[1].Value.Equals(c.Super.Name.ToString(), StringComparison.OrdinalIgnoreCase)) same++;
+                    else o.AppendLine($"CLASS    {cls}: extends {parent.Groups[1].Value}, game has {c.Super.Name}");
                 foreach (var (e, values) in mine.Enums)
                 {
                     if (!game.Enums.TryGetValue(e, out var real)) { o.AppendLine($"ENUM     {cls}.{e}: not in the game class"); continue; }
@@ -114,6 +119,20 @@ static class Commands
                     if (!game.Constants.TryGetValue(k, out var real)) o.AppendLine($"CONST    {cls}.{k}: not in the game class");
                     else if (!SameValue(v, real)) o.AppendLine($"CONST    {cls}.{k}: {v}, game has {real}");
                     else same++;
+                foreach (var (v, type) in mine.Variables)
+                    if (!game.Variables.TryGetValue(v, out var real)) o.AppendLine($"VARIABLE {cls}.{v}: not in the game class{Where(c, v)}");
+                    else if (!SameType(type, real)) o.AppendLine($"VARIABLE {cls}.{v}: {type}, game has {real}");
+                    else same++;
+                foreach (var (st, members) in mine.Structs)
+                {
+                    if (!game.Structs.TryGetValue(st, out var real)) { o.AppendLine($"STRUCT   {cls}.{st}: not in the game class"); continue; }
+                    var wrong = members.Where(m => !real.TryGetValue(m.Key, out var t) || !SameType(m.Value, t))
+                        .Select(m => $"{m.Key} is {m.Value}, game has {real.GetValueOrDefault(m.Key, "no such member")}").ToList();
+                    var absent = real.Keys.Where(k => !members.ContainsKey(k)).ToList();
+                    bool moved = wrong.Count + absent.Count == 0 && !members.Keys.SequenceEqual(real.Keys, StringComparer.OrdinalIgnoreCase);
+                    if (wrong.Count + absent.Count == 0 && !moved) { same++; continue; }
+                    o.AppendLine($"STRUCT   {cls}.{st}: {string.Join("; ", wrong.Concat(absent.Count > 0 ? [$"missing {string.Join(", ", absent)}"] : []).Concat(moved ? ["members in another order"] : []))}");
+                }
                 foreach (var (f, sig) in mine.Functions)
                     if (!game.Functions.TryGetValue(f, out var real)) o.AppendLine($"FUNCTION {cls}.{f}: not in the game class (it may be inherited)");
                     else if (real != sig) o.AppendLine($"FUNCTION {cls}.{f}: {sig}, game has {real}");
@@ -122,8 +141,72 @@ static class Commands
         }
         return o + $"{same} declarations match.";
 
+        // An array size may be written as a constant or an enum's last name on one side and a number on the other.
+        static bool SameType(string a, string b) => a == b || Regex.Match(a, @"^(.*)\[(.*)\]$") is { Success: true } x && Regex.Match(b, @"^(.*)\[(.*)\]$") is { Success: true } y
+            && x.Groups[1].Value == y.Groups[1].Value && !(int.TryParse(x.Groups[2].Value, out int i) && int.TryParse(y.Groups[2].Value, out int j) && i != j);
+        // Compiled code names the class that declares a variable, so a variable moved to a child class is not found in the game.
+        static string Where(UClass c, string name)
+        {
+            for (var up = c.Super as UClass; up != null; up = up.Super as UClass)
+                if (up.EnumerateFields<UProperty>().Any(f => f.Name.ToString().Equals(name, StringComparison.OrdinalIgnoreCase))) return $"; it belongs in {up.Name}";
+            return "";
+        }
         static bool SameValue(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase)
             || double.TryParse(a.TrimEnd('f', 'F'), out double x) && double.TryParse(b.TrimEnd('f', 'F'), out double y) && Math.Abs(x - y) < 1e-6;
+    }
+
+    /// <summary>
+    /// What a compiled mod needs from the game. An import names the class that declares a member, so a member that a stub
+    /// puts in the wrong class, or with the wrong type, compiles and is then not found in the game.
+    /// </summary>
+    public static string Imports(string mod, string[] packages, bool calls)
+    {
+        var p = Packages.Load(mod);
+        var games = packages.Select(Packages.Load).ToDictionary(g => g.Name, StringComparer.OrdinalIgnoreCase);
+        var known = games.ToDictionary(g => g.Key, g => g.Value.Package.Exports.GroupBy(PathOf, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(x => x.Key, x => ClassOf(x.First()), StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        var o = new StringBuilder();
+        int found = 0, builtIn = 0;
+        var others = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var i in p.Package.Imports)
+        {
+            string path = PathOf(i), type = i.ClassName.ToString(), root = path.Split('.')[0];
+            if (type == "Package") continue;
+            if (!known.TryGetValue(root, out var exports)) { others.Add(root); continue; }
+            // Classes such as Core.IntProperty are part of the engine program, not of any package.
+            if (type == "Class" && root.Equals("Core", StringComparison.OrdinalIgnoreCase) && !exports.ContainsKey(path[(root.Length + 1)..])) { builtIn++; continue; }
+            if (!exports.TryGetValue(path[(root.Length + 1)..], out string? real)) o.AppendLine($"IMPORT   {type} {path}: not in the game");
+            else if (!real.Equals(type, StringComparison.OrdinalIgnoreCase)) o.AppendLine($"IMPORT   {path}: {type}, game has {real}");
+            else found++;
+        }
+        if (calls)
+        {
+            // Most calls are looked up by name when they run, so the name has to exist somewhere.
+            var names = games.Values.Append(p).SelectMany(g => g.Package.Exports).Where(e => ClassOf(e) == "Function").Select(e => e.ObjectName.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in p.Package.Objects.OfType<UStruct>().Where(s => (int)s > 0).SelectMany(Called).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+                if (!names.Contains(name)) o.AppendLine($"CALL     {name}: no such function in {p.Name} or the named packages");
+        }
+        return o + $"{p.Name}: {found} imports are in the game, {builtIn} are built into the engine" + (others.Count > 0 ? $"; not checked: {string.Join(", ", others)}." : ".");
+
+        static string PathOf(UObjectTableItem item)
+        {
+            string path = item.ObjectName.ToString();
+            for (var up = item.Outer; up != null; up = up.Outer) path = up.ObjectName + "." + path;
+            return path;
+        }
+        static string ClassOf(UExportTableItem e) => e.Class == null ? "Class" : e.Class.ObjectName.ToString();
+        static IEnumerable<string> Called(UStruct s)
+        {
+            if (s.ByteCodeManager == null) return [];
+            try { s.ByteCodeManager.Deserialize(); } catch (Exception) { return ["(unreadable code in " + s.GetPath() + ")"]; }
+            return s.ByteCodeManager.DeserializedTokens.Select(t => t switch
+            {
+                UStruct.UByteCodeDecompiler.VirtualFunctionToken v => v.FunctionName.ToString(),
+                UStruct.UByteCodeDecompiler.GlobalFunctionToken g => g.FunctionName.ToString(),
+                UStruct.UByteCodeDecompiler.FinalFunctionToken f => f.Function?.Name.ToString() ?? "",
+                _ => ""
+            }).Where(n => n != "");
+        }
     }
 
     /// <param name="asPublic">judge by the rule for public repositories, whatever this one is</param>
