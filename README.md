@@ -2,31 +2,44 @@
 
 Lets AI agents and people read XCOM: Enemy Within's Unreal packages (`.upk`, `.u`): look up classes and functions,
 extract the UnrealScript codebase or compile stubs from **your own** game install, and check existing stubs against
-the game. It also stops that extracted code from getting into git.
+the game. It also stops extracted code from being published.
 
 Built on [Unreal-Library](https://github.com/EliotVU/Unreal-Library) (UELib) by Eliot van Uytfanghe, the library
 behind UE Explorer (MIT licence), taken from NuGet at a fixed version. Upk-Bridge adds LZO unpacking, which the
 library leaves out, so no separate decompressor is needed.
 
-## Keeping game code out of git
+## What may be published
 
-Extracted code belongs to the game's owners. Reading it locally to make a mod is one thing; uploading it is not ours
-to do. This repository has none of it, and the tool is built to keep it that way:
+Extracted code belongs to the game's owners. Reading it to make a mod is one thing; handing it out is not ours to do.
 
-1. **One place, outside git.** Everything is written under `Upk-Bridge-Extracts` in your user folder (or
-   `UPK_BRIDGE_HOME`). If that is inside a git repository, also through a link, the tool refuses. There is no override.
-2. **Ignored anyway.** That folder has a `.gitignore` for everything in it, in case `git init` is run there later.
-3. **Marked.** Every extracted file and every printed object starts with a line containing `UPK-BRIDGE-EXTRACT`.
-4. **Checked.** `guard install <repo>` adds pre-commit and pre-push hooks. They block marked files, Unreal packages
-   under any name, and copies with the marker removed: 6 code lines in a row that match what was extracted, ignoring
-   spacing and comments. The push check covers every commit not yet on a remote, including deleted files.
+| | Public repository | Private repository |
+| --- | --- | --- |
+| **Stubs**: classes, variables, enums, signatures, no code | Yes | Yes |
+| **Extracted code**: function bodies, state code, default values | Only the least a patch needs | Yes, for research and development |
+| **Game packages** (`.upk`, `.u`) | No | Not blocked, but there is no reason to |
+
+This repository has no extracted code. The tool helps you keep to the rule elsewhere:
+
+1. **Extracts stay outside git.** Everything is written under `Upk-Bridge-Extracts` in your user folder (or
+   `UPK_BRIDGE_HOME`), and the tool refuses to write inside a repository. What goes into one is what you copy there.
+2. **Code is marked.** Extracted code starts with a line containing `UPK-BRIDGE-EXTRACT`, stubs with `UPK-BRIDGE-STUB`.
+3. **Commits and pushes are checked.** `guard install <repo>` adds pre-commit and pre-push hooks. They look for marked
+   files, Unreal packages under any name, and copies without the marker: 6 lines in a row, not all of them
+   declarations, that match extracted code, ignoring spacing and comments.
+   - **Public:** blocked. A push is checked against everything that remote doesn't have yet, including deleted files and
+     code that so far was only on a private remote.
+   - **Private:** reported, not blocked. The guard asks the server whether it shows the repository to someone who is
+     not signed in. If any remote is public, or the answer isn't clear (offline, no remote yet), the public rule applies.
+4. **Patches are listed.** When a patch needs some game code, cut the file down to the least that works, have a person
+   check it, and list its path in `.upk-bridge-allow` in that repository (`*` and `?` work). The same goes for your own
+   compiled packages. Listed files pass, and are still reported.
+
+**Before making a private repository public**, run `guard history <repo> --public`. Everything ever committed becomes
+visible, not just the current files.
 
 What it cannot do: hooks are per clone, so each person installs them, and `git commit --no-verify` skips the first one.
 Copy detection needs code extracted on that PC, and does not catch fewer than 6 lines or rewritten code. Uploads
 outside git (chat, paste sites, releases) are up to you.
-
-If the guard stops a file that a person has checked is your own work, such as your own compiled mod, list its path in
-`.upk-bridge-allow` in that repository (`*` and `?` work) and stage it, so the exception is visible in review.
 
 ## Setup
 
@@ -58,7 +71,7 @@ unmodified, by hash.
 | `extract ... --stubs --set Vanilla-EW` | Declarations only: no function bodies, state code or default values |
 | `compare <UDK>/Development/Src XComGame XComStrategyGame` | Check stubs you compile against: enum numbers, constants, signatures |
 | `guard install <repo>` | Protect a repository |
-| `guard tracked <repo>` | Look through what a repository already has |
+| `guard tracked <repo>` | Look through what a repository already has (`history` for every old version, `--public` to judge a private one by the public rule) |
 
 Agents can use the command line, or the same functions over the Model Context Protocol. For Claude Code:
 

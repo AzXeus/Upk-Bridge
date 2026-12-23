@@ -36,7 +36,7 @@ static class Commands
     {
         var p = Packages.Load(package);
         string text = Packages.Decompile(p, Packages.FindObject(p, path));
-        return Store.Notice + "\n" + (stub ? Source.Stub(text) : text);
+        return stub ? Store.StubNotice + "\n" + Source.Stub(text) : Store.Notice + "\n" + text;
     }
 
     public static string Extract(string[] packages, bool stubs, string set)
@@ -57,8 +57,7 @@ static class Commands
                 catch (Exception e) { problems.Add($"{c.Name}: CODE class failed: {e.GetType().Name}: {e.Message}"); continue; }
                 problems.AddRange(Problems(text).Distinct().Select(x => $"{c.Name}: {x}"));
                 texts.Add(text);
-                texts.Add(Source.Stub(text));
-                File.WriteAllText(Path.Combine(dir, c.Name + ".uc"), Store.Notice + "\n" + (stubs ? texts[^1] : text));
+                File.WriteAllText(Path.Combine(dir, c.Name + ".uc"), stubs ? Store.StubNotice + "\n" + Source.Stub(text) : Store.Notice + "\n" + text);
                 n++;
             }
             File.WriteAllText(Path.Combine(dir, "..", "manifest.json"), JsonSerializer.Serialize(new
@@ -127,14 +126,26 @@ static class Commands
             || double.TryParse(a.TrimEnd('f', 'F'), out double x) && double.TryParse(b.TrimEnd('f', 'F'), out double y) && Math.Abs(x - y) < 1e-6;
     }
 
-    public static (string Text, bool Clean) GuardScan(string repo, string mode)
+    /// <param name="asPublic">judge by the rule for public repositories, whatever this one is</param>
+    /// <param name="url">for a push: where it is going</param>
+    public static (string Text, bool Clean) GuardScan(string repo, string mode, bool asPublic = false, string? remote = null, string? url = null, string[]? pushing = null)
     {
-        var found = Guard.Scan(repo, mode, out int files, out bool prints);
+        var found = Guard.Scan(repo, mode, out int files, out bool prints, remote, pushing);
+        // The server is only asked when the answer matters.
+        var who = found.All(f => f.Allowed) || asPublic ? Visibility.Public : url != null ? Remotes.Ask(url) : Remotes.Of(repo);
+        var stopped = who == Visibility.Private ? [] : found.Where(f => !f.Allowed).ToList();
         var o = new StringBuilder();
-        foreach (var f in found) o.AppendLine($"BLOCKED  {f.Path}: {f.Why}");
-        o.Append($"Upk-Bridge guard: checked {files} {mode} files, {found.Count} blocked.");
+        foreach (var f in found) o.AppendLine($"{(f.Allowed ? "ALLOWED " : who == Visibility.Private ? "PRIVATE " : "BLOCKED ")} {f.Path}: {f.Why}");
+        o.Append($"Upk-Bridge guard: checked {files} {mode} files, {stopped.Count} blocked.");
         if (!prints) o.Append("\nnote: no extracted code to compare with on this PC, so only markers and packages were checked. Run: upk-bridge extract XComGame XComStrategyGame");
-        if (found.Count > 0) o.Append("\nTake game code out before committing. If a person has checked that a file is your own, list it in .upk-bridge-allow.");
-        return (o.ToString(), found.Count == 0);
+        if (who == Visibility.Private)
+            o.Append("\nThis repository is private, so game code is allowed here. The files marked PRIVATE must not reach a public one.");
+        if (stopped.Count > 0)
+        {
+            if (who == Visibility.Unknown) o.Append("\nCould not confirm that this repository is private, so the rule for public ones applies.");
+            o.Append("\nGame code may not be published. Stubs are fine. If a patch needs some of it, cut the file down to the least that works, "
+                + "have a person check it, and list it in .upk-bridge-allow.");
+        }
+        return (o.ToString(), stopped.Count == 0);
     }
 }

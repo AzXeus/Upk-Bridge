@@ -15,7 +15,8 @@ static class Source
     /// </summary>
     public static string Stub(string text)
     {
-        string[] lines = text.Replace("\r\n", "\n").Split('\n');
+        // A state without functions is printed with its first line of code on the brace line; give the brace its own.
+        string[] lines = Regex.Replace(text.Replace("\r\n", "\n"), @"^([ \t]*\{)[ \t]*(?=[^\s}])", "$1\n", RegexOptions.Multiline).Split('\n');
         var o = new StringBuilder();
         bool inState = false;
         for (int i = 0; i < lines.Length; i++)

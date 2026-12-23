@@ -15,14 +15,14 @@ static class Mcp
         new("list_objects", "List a package's classes, or objects of one type (Function, Enum, Const, State, ...), optionally filtered by a regular expression.",
             Schema("package", "type?", "match?"), a => Commands.List(Text(a, "package")!, Text(a, "type"), Text(a, "match"))),
         new("read_object", "Decompile one object, such as a class (XGFacility_Labs) or function (XGFacility_Labs.IsResearched). The result is the game owner's code: "
-            + "use it to understand the game, and never write it into a git repository, commit or upload.",
+            + "use it to understand the game, and never put it in a public repository or upload. With stub, only the declaration, which may be shared.",
             Schema("package", "path", "stub?:boolean"), a => Commands.Read(Text(a, "package")!, Text(a, "path")!, a["stub"]?.GetValue<bool>() ?? false)),
         new("extract", "Write every class of some packages (names separated by spaces) to the extract folder outside git, as full source or as compile stubs.",
             Schema("packages", "stubs?:boolean", "set?"), a => Commands.Extract(Words(a), a["stubs"]?.GetValue<bool>() ?? false, Text(a, "set") ?? "Default")),
         new("compare_stubs", "Compare a folder of UnrealScript stubs with the game's enums, constants and function signatures.",
             Schema("folder", "packages"), a => Commands.Compare(Text(a, "folder")!, Words(a))),
-        new("guard_scan", "Check a git repository for game code and game packages. mode: tracked (default), staged or unpushed.",
-            Schema("repository", "mode?"), a => Commands.GuardScan(Text(a, "repository")!, Text(a, "mode") ?? "tracked").Text),
+        new("guard_scan", "Check a git repository for game code and game packages. Private repositories get a report; in others it counts as blocked. mode: tracked (default), staged, unpushed or history. as_public: judge a private repository by the public rule, for example before opening it up.",
+            Schema("repository", "mode?", "as_public?:boolean"), a => Commands.GuardScan(Text(a, "repository")!, Text(a, "mode") ?? "tracked", a["as_public"]?.GetValue<bool>() ?? false).Text),
     ];
 
     static string? Text(JsonObject a, string key) => a[key]?.GetValue<string>();
@@ -76,7 +76,7 @@ static class Mcp
                     ["protocolVersion"] = p["protocolVersion"]?.DeepClone() ?? "2025-06-18",
                     ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
                     ["serverInfo"] = new JsonObject { ["name"] = "upk-bridge", ["version"] = "0.1.0" },
-                    ["instructions"] = "Reads Unreal packages (XCOM: Enemy Within). Everything it decompiles belongs to the game's owners: keep it out of git, commits, pull requests and uploads.",
+                    ["instructions"] = "Reads Unreal packages (XCOM: Enemy Within). Decompiled code belongs to the game's owners: never publish it (public repositories, uploads) beyond the least a patch needs. Stubs, which hold declarations and no code, may be shared.",
                 };
             case "ping": return new JsonObject();
             case "tools/list":

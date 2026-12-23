@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace UpkBridge;
 
 /// <summary>
-/// Where extracted game code may go. Everything lands under one folder outside any git repository; writing inside a
+/// Where the tool writes extracted game code. Everything lands under one folder outside any git repository; writing inside a
 /// repository is refused with no way to override it.
 /// </summary>
 static class Store
@@ -11,7 +11,9 @@ static class Store
     /// <summary>First line of every extracted file and every printed object. The guard looks for it.</summary>
     public const string Marker = "UPK-BRIDGE-EXTRACT";
     public static readonly string Notice =
-        $"// {Marker}: decompiled game code, property of its owners. Local reference only. Never commit, upload or share.";
+        $"// {Marker}: decompiled game code, property of its owners. For reference. Do not publish: public places get only the least a patch needs.";
+    /// <summary>First line of stubs, which hold declarations and no code, and may be shared.</summary>
+    public const string StubNotice = "// UPK-BRIDGE-STUB: declarations only, made from the game's packages for compiling mods against them.";
 
     public static string Root => Path.GetFullPath(Environment.GetEnvironmentVariable("UPK_BRIDGE_HOME")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Upk-Bridge-Extracts"));
@@ -36,7 +38,7 @@ static class Store
     public static void RefuseRepository(string path)
     {
         if (Repository(path) is { } repo)
-            throw new UserError($"Refused: {path} is inside the git repository {repo}. Extracted game code must stay out of git. "
+            throw new UserError($"Refused: {path} is inside the git repository {repo}. Extracts are kept outside repositories so they are never added by accident. "
                 + "Set UPK_BRIDGE_HOME to a folder outside any repository.");
     }
 

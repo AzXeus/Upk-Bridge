@@ -6,7 +6,10 @@ using System.Text.RegularExpressions;
 
 namespace UpkBridge;
 
-/// <summary>Finds game code and game packages in a git repository, before they are committed or pushed.</summary>
+/// <summary>
+/// Finds game code and game packages in a git repository, before they are published. Stubs (declarations without code)
+/// are fine anywhere. Code is blocked unless the repository is private; there it is only reported.
+/// </summary>
 static class Guard
 {
     /// <summary>This many code lines in a row that also appear in extracted game code count as a copy.</summary>
@@ -14,7 +17,7 @@ static class Guard
     /// <summary>Repository file listing paths that were checked by a person, one pattern per line (* and ?).</summary>
     const string AllowFile = ".upk-bridge-allow";
 
-    static string Fingerprints => Path.Combine(Store.Root, "fingerprints.bin");
+    static string Fingerprints => Path.Combine(Store.Root, "code-fingerprints.bin");
 
     static IEnumerable<(int Line, ulong Hash)> Windows(List<string> code)
     {
@@ -23,12 +26,18 @@ static class Guard
                 yield return (i, XxHash64.HashToUInt64(Encoding.UTF8.GetBytes(string.Join('\n', code.Skip(i).Take(Window)))));
     }
 
-    /// <summary>Remembers extracted code as one-way hashes, so copies are recognised even with the marker removed.</summary>
-    public static void Remember(IEnumerable<string> texts)
+    /// <summary>
+    /// Remembers extracted code as one-way hashes, so copies are recognised even with the marker removed.
+    /// What a class's stub also has is left out: declarations may be shared, code may not.
+    /// </summary>
+    public static void Remember(IEnumerable<string> sources)
     {
         var known = Known();
-        foreach (string text in texts)
-            foreach (var (_, hash) in Windows(Source.CodeLines(text))) known.Add(hash);
+        foreach (string text in sources)
+        {
+            var framework = Windows(Source.CodeLines(Source.Stub(text))).Select(w => w.Hash).ToHashSet();
+            known.UnionWith(Windows(Source.CodeLines(text)).Select(w => w.Hash).Where(h => !framework.Contains(h)));
+        }
         Store.Folder();
         using var w = new BinaryWriter(File.Create(Fingerprints));
         foreach (ulong h in known) w.Write(h);
@@ -43,10 +52,15 @@ static class Guard
         return set;
     }
 
-    public record Finding(string Path, string Why);
+    /// <param name="Allowed">listed in the allow file, so a person has answered for it</param>
+    public record Finding(string Path, string Why, bool Allowed);
 
-    /// <param name="mode">"tracked" (all files in the index), "staged", or "unpushed" (every version not on a remote yet)</param>
-    public static List<Finding> Scan(string repo, string mode, out int files, out bool fingerprints)
+    /// <param name="mode">
+    /// "tracked" (all files in the index), "staged", "unpushed" (every version not on a remote yet), "history" (every
+    /// version there is), or "push" (what is about to go to <paramref name="remote"/>)
+    /// </param>
+    /// <param name="pushing">for "push": the commits git says it will send</param>
+    public static List<Finding> Scan(string repo, string mode, out int files, out bool fingerprints, string? remote = null, string[]? pushing = null)
     {
         var known = Known();
         fingerprints = known.Count > 0;
@@ -55,21 +69,27 @@ static class Guard
             "tracked" => Git(repo, "ls-files", "-s", "-z").Split('\0', StringSplitOptions.RemoveEmptyEntries)
                 .Where(l => !l.StartsWith("160000")).Select(l => (l.Split(' ')[1], l[(l.IndexOf('\t') + 1)..])),
             "staged" => Staged(),
-            "unpushed" => Git(repo, "rev-list", "--objects", "HEAD", "--branches", "--tags", "--not", "--remotes").Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                .Where(l => l.Contains(' ')).Select(l => (l[..l.IndexOf(' ')], l[(l.IndexOf(' ') + 1)..])),
-            _ => throw new UserError($"Unknown scan '{mode}'. Use tracked, staged or unpushed."),
+            "unpushed" => Objects("HEAD", "--branches", "--tags", "--not", "--remotes"),
+            "history" => Objects("HEAD", "--branches", "--tags", "--remotes"),
+            // Only what this remote already has is skipped. Being on another remote, perhaps a private one, is no excuse.
+            "push" => pushing is not { Length: > 0 } ? [] : Remotes.Names(repo).Contains(remote)
+                ? Objects([.. pushing, "--not", $"--remotes={remote}"]) : Objects(pushing),
+            _ => throw new UserError($"Unknown scan '{mode}'. Use tracked, staged, unpushed or history."),
         };
         var allow = AllowList();
         var found = new List<Finding>();
-        var list = blobs.Where(b => b.Path != "" && !allow.Any(a => a.IsMatch(b.Path))).ToList();
+        var list = blobs.Where(b => b.Path != "").ToList();
         files = 0;
         foreach (var ((_, path), data) in list.Zip(Contents(repo, list.Select(b => b.Id))))
         {
             if (data == null) continue;     // a folder
             files++;
-            if (Check(path, data, known) is { } why) found.Add(new(path, why));
+            if (Check(path, data, known) is { } why) found.Add(new(path, why, allow.Any(a => a.IsMatch(path))));
         }
         return found;
+
+        IEnumerable<(string, string)> Objects(params string[] range) => Git(repo, ["rev-list", "--objects", .. range]).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(l => l.Contains(' ')).Select(l => (l[..l.IndexOf(' ')], l[(l.IndexOf(' ') + 1)..]));
 
         IEnumerable<(string, string)> Staged()
         {
@@ -117,14 +137,14 @@ static class Guard
         string hooks = Path.GetFullPath(Path.Combine(repo, Git(repo, "rev-parse", "--git-path", "hooks").Trim()));
         Directory.CreateDirectory(hooks);
         var done = new List<string>();
-        foreach (var (hook, mode) in new[] { ("pre-commit", "staged"), ("pre-push", "unpushed") })
+        foreach (var (hook, mode) in new[] { ("pre-commit", "staged"), ("pre-push", "push \"$1\" \"$2\"") })
         {
             string file = Path.Combine(hooks, hook);
             if (File.Exists(file) && !File.ReadAllText(file).Contains("Upk-Bridge guard"))
                 throw new UserError($"{file} already exists and is not ours. Add this line to it yourself:\n  dotnet \"{dll}\" guard {mode} || exit 1");
             File.WriteAllText(file, $"""
                 #!/bin/sh
-                # Upk-Bridge guard: stops game code and game packages from entering git.
+                # Upk-Bridge guard: stops game code and game packages from being published.
                 tool="{dll}"
                 if [ ! -f "$tool" ]; then
                     echo "Upk-Bridge guard: $tool is missing. Rebuild Upk-Bridge, or remove this hook ($0)." >&2

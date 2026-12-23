@@ -2,7 +2,7 @@ using System.Text;
 using UpkBridge;
 
 const string Usage = """
-    upk-bridge: read Unreal packages (XCOM: Enemy Within) without letting game code into git
+    upk-bridge: read Unreal packages (XCOM: Enemy Within) without letting game code be published
 
       search <folder> [<folder> ...]         set the folders package names are looked up in, first match wins
       info <package>                         version, hash, vanilla or not
@@ -10,7 +10,9 @@ const string Usage = """
       read <package> <Class[.Member]> [--stub]
       extract <package> ... [--stubs] [--set <name>]    write to the extract folder (outside git)
       compare <stub folder> <package> ...    enums, constants and signatures against the game
-      guard tracked|staged|unpushed [<repo>] look for game code in a repository
+      guard tracked|staged|unpushed|history [<repo>] [--public]
+                                             look for game code; it is blocked unless the repository is private
+                                             (--public: judge by the public rule anyway, before opening one up)
       guard install [<repo>]                 check every commit and push from now on
       serve                                  run as an MCP server for agents
       selftest                               check the tool without any game files
@@ -61,9 +63,18 @@ try
             return 0;
         case "compare": Need(1, "a package"); output.WriteLine(Commands.Compare(rest[0], [.. rest.Skip(1)])); return 0;
         case "guard":
+            bool asPublic = Flag("--public");
+            if (Need(0, "a scan") == "push")      // from the pre-push hook: remote name, address, and refs on standard input
+            {
+                string[] sending = Console.In.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(l => l.Split(' ')[1]).Where(id => id.Trim('0') != "").Distinct().ToArray();
+                var (report, fine) = Commands.GuardScan(Directory.GetCurrentDirectory(), "push", false, Need(1, "a remote"), Need(2, "an address"), sending);
+                (fine ? output : Console.Error).WriteLine(report);
+                return fine ? 0 : 1;
+            }
             string repo = rest.Count > 1 ? rest[1] : Directory.GetCurrentDirectory();
-            if (Need(0, "a scan") == "install") { output.WriteLine(Guard.Install(repo)); return 0; }
-            var (text, clean) = Commands.GuardScan(repo, rest[0]);
+            if (rest[0] == "install") { output.WriteLine(Guard.Install(repo)); return 0; }
+            var (text, clean) = Commands.GuardScan(repo, rest[0], asPublic);
             (clean ? output : Console.Error).WriteLine(text);
             return clean ? 0 : 1;
         case "serve":
