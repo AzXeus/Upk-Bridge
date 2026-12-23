@@ -88,3 +88,7 @@ claude mcp add upk-bridge -- dotnet <full path>/src/bin/Release/net8.0/upk-bridg
 - A few functions are too tangled for the library to rebuild their if/loop structure, and some asset default values
   can't be read. Both are listed in the `manifest.json` next to the extracted classes.
 - Tested with Enemy Within's script packages. Packages compressed in chunks are refused.
+
+## Licence
+
+[MIT](LICENSE). It covers this tool only, not the game or anything extracted from it: those belong to their owners.
